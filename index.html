@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>English Exam Trainer — 8 класс</title>
+
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#2f6bff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0f141c" media="(prefers-color-scheme: dark)">
+<meta name="description" content="Подготовка к вступительному экзамену по английскому: говорение, произношение, грамматика, письмо.">
+
+<!-- iPhone / iPad: работа как отдельное приложение с домашнего экрана -->
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="English Exam">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
+<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-logo">🎓</span>
+    <div>
+      <div class="brand-title">English Exam Trainer</div>
+      <div class="brand-sub">Вступительный экзамен · 8 класс</div>
+    </div>
+  </div>
+  <div class="topbar-right">
+    <div class="countdown" id="countdown"></div>
+    <button class="icon-btn" id="settingsBtn" title="Голос и настройки">⚙️</button>
+  </div>
+</header>
+
+<nav class="tabs" id="tabs">
+  <button class="tab" data-route="home">🏠 Главная</button>
+  <button class="tab" data-route="speaking">🗣️ Темы</button>
+  <button class="tab" data-route="ask">❓ Помощник</button>
+  <button class="tab" data-route="improvise">💡 Любая тема</button>
+  <button class="tab" data-route="pron">🔊 Произношение</button>
+  <button class="tab" data-route="grammar">📐 Грамматика</button>
+  <button class="tab" data-route="irregular">🔁 Глаголы</button>
+  <button class="tab" data-route="vocab">🃏 Слова</button>
+  <button class="tab" data-route="writing">✍️ Письмо</button>
+  <button class="tab" data-route="exam">⏱️ Экзамен</button>
+  <button class="tab" data-route="practice">♾️ Тренировка</button>
+  <button class="tab" data-route="install">📲 Установить</button>
+</nav>
+
+<main id="app"></main>
+
+<footer class="foot">
+  <span>Прогресс сохраняется в этом браузере автоматически.</span>
+  <button class="linkbtn" id="resetAll">Сбросить весь прогресс</button>
+</footer>
+
+<script src="data-topics.js"></script>
+<script src="data-topics-extra.js"></script>
+<script src="data-improvise.js"></script>
+<script src="data-faq.js"></script>
+<script src="data-pron.js"></script>
+<script src="data-grammar.js"></script>
+<script src="data-generated.js"></script>
+<script src="data-writing.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
