@@ -88,7 +88,7 @@ const ACHIEVEMENTS = [
   { id: "streak-3", emoji: "🔥", name: "Три дня подряд", desc: "Заниматься 3 дня подряд", test: (s) => (s.streak || 0) >= 3 },
   { id: "streak-7", emoji: "☄️", name: "Неделя без пропусков", desc: "Заниматься 7 дней подряд", test: (s) => (s.streak || 0) >= 7 },
   { id: "exam-5", emoji: "⏱️", name: "Репетиция", desc: "5 раз ответить на время", test: (s) => Object.values(s.exam || {}).reduce((a, b) => a + b, 0) >= 5 },
-  { id: "pron-all", emoji: "🔊", name: "Чистая речь", desc: "Отработать все 9 звуков", test: (s) => PRON_DRILLS.every(d => (s.pron[d.id] || 0) >= 70 || s.pron["done-" + d.id]) },
+  { id: "pron-all", emoji: "🔊", name: "Чистая речь", desc: "Отработать все 9 звуков", test: (s) => PRON_DRILLS.every(d => (s.pron[d.id] || 0) >= 70) },
   { id: "letters", emoji: "✍️", name: "Письмо готово", desc: "Написать все 3 письма", test: (s) => Object.values(s.writing.letters || {}).filter(t => wordCount(t) >= 90).length >= 3 },
   { id: "final-80", emoji: "🎯", name: "Итоговый на 80", desc: "Сдать итоговый тест на 80%+", test: (s) => (s.final || 0) >= 80 },
   { id: "ready", emoji: "👑", name: "Готов на 100%", desc: "Дойти до 100% готовности", test: (s) => (s.bestReadiness || 0) >= 100 },
@@ -176,7 +176,7 @@ function readiness() {
   const known = Object.keys(S.vocab).filter(w => CORE_WORDS.has(w)).length;   // запасные темы процент не завышают
   const vocab = Math.min(1, known / ALL_VOCAB.length);
 
-  const pronOk = PRON_DRILLS.filter(d => (S.pron[d.id] || 0) >= 70 || S.pron["done-" + d.id]).length;
+  const pronOk = PRON_DRILLS.filter(d => (S.pron[d.id] || 0) >= 70).length;
   const pron = pronOk / PRON_DRILLS.length;
 
   const checks = Object.values(S.writing.checks).filter(Boolean).length / LETTER_CHECK.length;
@@ -206,7 +206,7 @@ function remaining() {
     topics: TOPICS.filter(t => !S.topics[t.id]?.learned),
     ex: TOTAL_EX - okEx,
     words: ALL_VOCAB.length - Object.keys(S.vocab).length,
-    pron: PRON_DRILLS.filter(d => (S.pron[d.id] || 0) < 70 && !S.pron["done-" + d.id]),
+    pron: PRON_DRILLS.filter(d => (S.pron[d.id] || 0) < 70),
     letters: LETTER_TASKS.length - lettersDone,
     checks: LETTER_CHECK.length - Object.values(S.writing.checks).filter(Boolean).length
   };
@@ -375,10 +375,10 @@ function startKeepAlive() {
 
 function stopSpeaking() { if (window.speechSynthesis) speechSynthesis.cancel(); clearInterval(keepAlive); keepAlive = null; }
 
-function speakSequence(texts, rate) {
+function speakSequence(texts, rate, forceVoice) {
   if (!window.speechSynthesis) { toast("Озвучка не поддерживается в этом браузере"); return; }
   stopSpeaking();
-  const v = pickVoice();
+  const v = forceVoice || pickVoice();
   const chunks = [];
   texts.forEach(t => chunks.push(...splitSentences(t)));
   if (!chunks.length) return;
@@ -592,13 +592,17 @@ ROUTES.home = (app) => {
   /* ---------- одна главная кнопка: что делать прямо сейчас ---------- */
   const lgNow = todayLog();
   const dueNow = EVERY_VOCAB.filter(v => isDue(v.en)).length;
-  const unread = CORE_TOPICS.find(t => !(S.topics[t.id] || {}).read);
-  const unchecked = CORE_TOPICS.find(t => (S.topics[t.id] || {}).read && !(S.topics[t.id] || {}).learned);
+  const openTopic = CORE_TOPICS.find(t => !topicDone(t));
+  const openStep = openTopic ? topicSteps(openTopic).find(s => !s.done) : null;
   let next;
-  if (unread) next = { emoji: unread.emoji, title: "Разобрать тему «" + unread.title + "»", desc: "Прочитать вслух, послушать диктора и выучить слова темы. 20 минут.", go: () => go("speaking", unread.id) };
+  if (openStep) next = {
+    emoji: openStep.emoji,
+    title: `${openTopic.title}: шаг ${openStep.num} — ${openStep.title.toLowerCase()}`,
+    desc: openStep.desc,
+    go: () => openStep.id === "quiz" ? go("quiz", openTopic.id) : go("study", openTopic.id, openStep.id)
+  };
   else if (dueNow > 0) next = { emoji: "🔁", title: "Повторить " + dueNow + " " + plural(dueNow, "слово", "слова", "слов"), desc: "Эти слова пора освежить, иначе забудутся. 5 минут.", go: () => go("vocab") };
   else if ((lgNow.gram || 0) < DAILY_GOALS.gram) next = { emoji: "📐", title: "Решить блок грамматики", desc: "Пять заданий с объяснением. " + (DAILY_GOALS.gram - (lgNow.gram || 0)) + " до дневной нормы.", go: () => go("grammar") };
-  else if (unchecked) next = { emoji: "🎯", title: "Проверка темы «" + unchecked.title + "»", desc: "14 вопросов. Наберёшь 80% — тема засчитана.", go: () => go("speaking", unchecked.id) };
   else if (!(lgNow.exam || 0)) next = { emoji: "⏱️", title: "Ответить вслух на время", desc: "Полная репетиция экзамена с записью голоса. 4 минуты.", go: () => go("exam") };
   else next = { emoji: "♾️", title: "Бесконечная тренировка", desc: "Норма на сегодня закрыта — можно просто порешать в удовольствие.", go: () => go("practice") };
 
@@ -856,7 +860,7 @@ ROUTES.speaking = (app, id) => {
         <div class="tile-emoji">${t.emoji}</div>
         <div class="tile-title">${t.title}</div>
         <div class="tile-desc">${esc(t.titleRu)}</div>
-        <div style="margin-top:10px">${st.learned ? `<span class="pill done">✓ проверено ${st.quiz}%</span>` : st.quiz ? `<span class="pill">проверка ${st.quiz}% — мало</span>` : st.read ? '<span class="pill">прочитано</span>' : '<span class="pill">не начато</span>'}</div>
+        <div style="margin-top:10px">${(() => { const s = topicSteps(t).filter(x => x.done).length; return st.learned ? '<span class="pill done">✅ тема закрыта</span>' : s ? `<span class="pill">пройдено ${s} из 4 шагов</span>` : '<span class="pill">не начато</span>'; })()}</div>
       </button>`);
     card.onclick = () => go("speaking", t.id);
     list.appendChild(card);
@@ -872,7 +876,7 @@ ROUTES.speaking = (app, id) => {
         <div class="tile-emoji">${t.emoji}</div>
         <div class="tile-title">${t.title}</div>
         <div class="tile-desc">${esc(t.titleRu)}</div>
-        <div style="margin-top:10px">${st.learned ? `<span class="pill done">✓ проверено ${st.quiz}%</span>` : st.read ? '<span class="pill">прочитано</span>' : '<span class="pill">запасная</span>'}</div>
+        <div style="margin-top:10px">${(() => { const s = topicSteps(t).filter(x => x.done).length; return st.learned ? '<span class="pill done">✅ тема закрыта</span>' : s ? `<span class="pill">пройдено ${s} из 4 шагов</span>` : '<span class="pill">запасная</span>'; })()}</div>
       </button>`);
     card.onclick = () => go("speaking", t.id);
     extra.appendChild(card);
@@ -896,6 +900,8 @@ ROUTES.speaking = (app, id) => {
 
 function renderTopic(app, t) {
   const st = S.topics[t.id] || (S.topics[t.id] = {});
+  syncTopicLearned(t);
+
   app.appendChild(el(`<button class="btn small ghost" id="back">← Все темы</button>`));
   $("#back", app).onclick = () => go("speaking");
 
@@ -905,34 +911,66 @@ function renderTopic(app, t) {
       <div><h1 style="margin:0">${t.title}</h1><div class="lead" style="margin:2px 0 0">${esc(t.titleRu)}</div></div>
     </div>`));
 
-  const task = el(`<div class="task-list pop d1"><b>Что нужно сказать (из задания):</b><ul></ul></div>`);
+  const task = el(`<div class="task-list pop d1"><b>Что нужно сказать на экзамене:</b><ul></ul></div>`);
   t.task.forEach((x, i) => $("ul", task).appendChild(el(`<li>${esc(x)}<div class="ru">${esc(t.taskRu[i])}</div></li>`)));
   app.appendChild(task);
 
-  const words = t.parts.reduce((n, p) => n + wordCount(p.en), 0);
-  const mins = Math.round(words / 110 * 10) / 10;
+  /* ---- четыре шага ---- */
+  const steps = topicSteps(t);
+  const doneCount = steps.filter(s => s.done).length;
+
   app.appendChild(el(`
-    <div class="note pop d1" style="margin-bottom:14px">
-      📏 Текст ниже — <b>${words} слов</b>, это примерно <b>${String(mins).replace(".", ",")} мин</b> спокойной речи.
-      На экзамене хватит 2 минут: если не успеваешь выучить всё, бери <b>первые два предложения каждой части</b> — все пункты задания будут закрыты.
+    <div class="card ${st.learned ? "topic-done" : ""}">
+      <div class="rpart-top"><span>${st.learned ? "✅ Тема засчитана" : "Пройдено шагов"}</span><b>${doneCount} из 4</b></div>
+      <div class="progressbar"><i style="width:${Math.round(doneCount / 4 * 100)}%"></i></div>
+      <div class="note" style="margin-top:8px">
+        ${st.learned
+          ? "Тема закрыта: письменная проверка сдана и устная часть пройдена."
+          : "Тема засчитывается <b>сама</b>, когда сдашь письменные задания на 80% и пройдёшь устную часть. Вручную отмечать ничего не нужно."}
+      </div>
     </div>`));
 
-  /* панель управления */
-  const bar = el(`
-    <div class="card tight sticky-bar pop d1">
-      <div class="row">
-        <button class="btn primary" id="playAll">▶ Прочитать весь текст</button>
-        <button class="btn" id="stopAll">■ Стоп</button>
-        <button class="btn" id="toggleRu">🇷🇺 Показать перевод</button>
-        <label class="rate">Скорость <input type="range" min="0.6" max="1.1" step="0.05" value="${S.rate}"> <b class="rateVal">${S.rate}×</b></label>
-      </div>
-    </div>`);
-  app.appendChild(bar);
+  const list = el(`<div class="block-list"></div>`);
+  const nextStep = steps.find(s => !s.done);
+  steps.forEach(s => {
+    const isNext = nextStep && s.id === nextStep.id;
+    const card = el(`
+      <button class="block-card ${s.done ? "complete" : isNext ? "started" : ""}">
+        <div class="block-num">${s.done ? "✓" : s.num}</div>
+        <div class="block-body">
+          <div class="block-title">${s.emoji} ${esc(s.title)}${isNext ? '<span class="pill amber" style="margin-left:8px">дальше</span>' : ""}</div>
+          <div class="block-det">${esc(s.desc)}</div>
+          <div class="block-det" style="color:var(--accent)">${esc(s.det)}</div>
+        </div>
+        <div class="block-go">${s.done ? "↻" : "▶"}</div>
+      </button>`);
+    card.onclick = () => s.id === "quiz" ? go("quiz", t.id) : go("study", t.id, s.id);
+    list.appendChild(card);
+  });
+  app.appendChild(list);
 
-  const partsBox = el(`<div></div>`);
-  t.parts.forEach((p, i) => {
+  /* ---- материалы темы: доступны в любой момент ---- */
+  app.appendChild(el(`<h2>Материалы темы</h2>`));
+
+  const words = t.parts.reduce((n, p) => n + wordCount(p.en), 0);
+  const mins = Math.round(words / 110 * 10) / 10;
+
+  const textAcc = el(`
+    <details class="accordion">
+      <summary><span>📖 Полный текст с переводом</span><span class="pill">${words} слов · ${String(mins).replace(".", ",")} мин</span></summary>
+      <div class="acc-body">
+        <div class="row" style="margin-bottom:12px">
+          <button class="btn primary" data-a="all">▶ Прочитать целиком</button>
+          <button class="btn" data-a="stop">■ Стоп</button>
+          <button class="btn ghost" data-a="ru">🇷🇺 Показать перевод</button>
+        </div>
+        <div class="parts"></div>
+      </div>
+    </details>`);
+  const partsBox = $(".parts", textAcc);
+  t.parts.forEach(p => {
     const node = el(`
-      <div class="part pop" style="animation-delay:${0.05 * i}s">
+      <div class="part">
         <div class="part-label">${esc(p.label)}</div>
         <div class="part-en">${esc(p.en)}</div>
         <div class="part-ru">${esc(p.ru)}</div>
@@ -942,40 +980,38 @@ function renderTopic(app, t) {
         </div>
       </div>`);
     const [bSpeak, bRu] = $$("button", node);
-    bSpeak.onclick = () => { speak(p.en); node.classList.add("speaking"); setTimeout(() => node.classList.remove("speaking"), 600); };
+    bSpeak.onclick = () => speak(p.en);
     bRu.onclick = () => $(".part-ru", node).classList.toggle("show");
     partsBox.appendChild(node);
   });
-  app.appendChild(partsBox);
-
-  $("#playAll", bar).onclick = () => {
-    speakSequence(t.parts.map(p => p.en));
-    toast("Читай вслух вместе с диктором!");
-  };
-  $("#stopAll", bar).onclick = () => stopSpeaking();
-  $("#toggleRu", bar).onclick = (e) => {
+  $("[data-a=all]", textAcc).onclick = () => { speakSequence(t.parts.map(p => p.en)); toast("Читай вслух вместе с диктором!"); };
+  $("[data-a=stop]", textAcc).onclick = () => stopSpeaking();
+  $("[data-a=ru]", textAcc).onclick = (e) => {
     const show = !$(".part-ru", partsBox).classList.contains("show");
     $$(".part-ru", partsBox).forEach(n => n.classList.toggle("show", show));
     e.target.textContent = show ? "🇷🇺 Скрыть перевод" : "🇷🇺 Показать перевод";
   };
-  const range = $("input[type=range]", bar);
-  range.oninput = () => { S.rate = parseFloat(range.value); $(".rateVal", bar).textContent = S.rate + "×"; save(); };
+  app.appendChild(textAcc);
 
-  if (t.swap) app.appendChild(el(`<div class="tip">💡 <b>Важно:</b> ${t.swap}</div>`));
-
-  /* слова */
-  app.appendChild(el(`<h2>Слова темы (${t.vocab.length})</h2><div class="note" style="margin-bottom:8px">Нажми на слово — услышишь произношение.</div>`));
-  const vt = el(`<div class="card"><table class="vocab-table"></table></div>`);
+  const vocabAcc = el(`
+    <details class="accordion">
+      <summary><span>🃏 Слова темы</span><span class="pill">${t.vocab.filter(v => S.vocab[v.en]).length}/${t.vocab.length}</span></summary>
+      <div class="acc-body"><table class="vocab-table"></table></div>
+    </details>`);
   t.vocab.forEach(v => {
-    const tr = el(`<tr><td><span class="speak-word">${esc(v.en)}</span></td><td class="ipa">${esc(v.ipa)}</td><td class="ru">${esc(v.ru)}</td></tr>`);
+    const c = vocabCard(v.en);
+    const mark = !c ? "" : c.level >= SRS_STEPS.length ? "✅" : "•".repeat(c.level);
+    const tr = el(`<tr><td><span class="speak-word">${esc(v.en)}</span> <span class="lvl">${mark}</span></td><td class="ipa">${esc(v.ipa)}</td><td class="ru">${esc(v.ru)}</td></tr>`);
     $(".speak-word", tr).onclick = () => speak(v.en.replace(/\s*\/.*$/, ""));
-    $("table", vt).appendChild(tr);
+    $("table", vocabAcc).appendChild(tr);
   });
-  app.appendChild(vt);
+  app.appendChild(vocabAcc);
 
-  /* вопросы экзаменатора */
-  app.appendChild(el(`<h2>Вопросы экзаменатора</h2><div class="note" style="margin-bottom:8px">Сначала ответь сам вслух, потом открой подсказку.</div>`));
-  const qbox = el(`<div></div>`);
+  const qAcc = el(`
+    <details class="accordion">
+      <summary><span>❓ Вопросы экзаменатора</span><span class="pill">${t.questions.length}</span></summary>
+      <div class="acc-body"></div>
+    </details>`);
   t.questions.forEach(q => {
     const node = el(`
       <div class="qa">
@@ -989,29 +1025,12 @@ function renderTopic(app, t) {
     const [bShow, bSpk] = $$("button", node);
     bShow.onclick = () => { $(".qa-a", node).classList.toggle("show"); bShow.textContent = $(".qa-a", node).classList.contains("show") ? "Скрыть" : "Показать ответ"; };
     bSpk.onclick = () => speak(q.q + " " + q.a);
-    qbox.appendChild(node);
+    $(".acc-body", qAcc).appendChild(node);
   });
-  app.appendChild(qbox);
+  app.appendChild(qAcc);
 
-  /* статус темы: засчитывается только через проверку */
-  const status = el(`
-    <div class="card status-card">
-      <b>Проверим, выучена ли тема?</b>
-      <div class="note" style="margin:6px 0 12px">
-        Приложение задаст 12–14 вопросов: перевод слов, пропущенные слова в предложениях темы и сборка фраз.
-        Тема засчитается автоматически при результате <b>80% и выше</b> — сам(а) отмечать ничего не нужно.
-        ${st.quiz ? `<br>Твой лучший результат: <b>${st.quiz}%</b> ${st.learned ? "— тема засчитана ✅" : "— пока мало"}` : ""}
-      </div>
-      <div class="row">
-        <button class="btn ${st.read ? "primary" : ""}" id="bRead">${st.read ? "✓ " : ""}Прочитал(а)</button>
-        <button class="btn primary" id="bQuiz">🎯 ${st.learned ? "Пройти проверку ещё раз" : "Пройти проверку темы"}</button>
-      </div>
-    </div>`);
-  $("#bRead", status).onclick = (e) => { st.read = !st.read; save(); e.target.classList.toggle("primary", st.read); e.target.textContent = (st.read ? "✓ " : "") + "Прочитал(а)"; };
-  $("#bQuiz", status).onclick = () => go("quiz", t.id);
-  app.appendChild(status);
+  if (t.swap) app.appendChild(el(`<div class="tip">💡 <b>Важно:</b> ${t.swap}</div>`));
 
-  /* навигация между темами */
   const sameList = t.extra ? TOPICS_EXTRA : TOPICS;
   const idx = sameList.indexOf(t);
   const nav = el(`<div class="row" style="justify-content:space-between;margin-top:14px"></div>`);
@@ -1025,9 +1044,83 @@ function renderTopic(app, t) {
    ============================================================ */
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 
+/* Распознавание речи возвращает то сокращения, то цифры, то другое написание.
+   Приводим всё к одному виду, иначе верные слова считаются ошибкой. */
+const CONTRACTIONS = {
+  "i'm": "i am", "i've": "i have", "i'd": "i would", "i'll": "i will",
+  "it's": "it is", "that's": "that is", "there's": "there is", "here's": "here is",
+  "he's": "he is", "she's": "she is", "what's": "what is", "let's": "let us",
+  "we're": "we are", "they're": "they are", "you're": "you are", "we've": "we have",
+  "we'll": "we will", "they'll": "they will", "you'll": "you will", "he'll": "he will",
+  "don't": "do not", "doesn't": "does not", "didn't": "did not", "can't": "cannot",
+  "won't": "will not", "isn't": "is not", "aren't": "are not", "wasn't": "was not",
+  "weren't": "were not", "haven't": "have not", "hasn't": "has not", "hadn't": "had not",
+  "wouldn't": "would not", "shouldn't": "should not", "couldn't": "could not", "mustn't": "must not"
+};
+const NUM_WORDS = {
+  "0": "zero", "1": "one", "2": "two", "3": "three", "4": "four", "5": "five", "6": "six",
+  "7": "seven", "8": "eight", "9": "nine", "10": "ten", "11": "eleven", "12": "twelve",
+  "13": "thirteen", "14": "fourteen", "15": "fifteen", "16": "sixteen", "17": "seventeen",
+  "18": "eighteen", "19": "nineteen", "20": "twenty", "30": "thirty", "40": "forty",
+  "50": "fifty", "60": "sixty", "70": "seventy", "80": "eighty", "90": "ninety", "100": "hundred"
+};
+
+/* те же сокращения, но без апострофа — распознавание часто отдаёт именно так.
+   Двусмысленные (id, ill, its, were, well) не трогаем: это обычные слова. */
+const CONTRACTIONS_PLAIN = {
+  "dont": "do not", "doesnt": "does not", "didnt": "did not", "cant": "cannot",
+  "wont": "will not", "isnt": "is not", "arent": "are not", "wasnt": "was not",
+  "werent": "were not", "havent": "have not", "hasnt": "has not", "hadnt": "had not",
+  "wouldnt": "would not", "shouldnt": "should not", "couldnt": "could not", "mustnt": "must not",
+  "thats": "that is", "theres": "there is", "whats": "what is", "lets": "let us",
+  "ive": "i have", "weve": "we have", "youre": "you are", "theyre": "they are", "im": "i am"
+};
+/* британское и американское написание — одно и то же слово */
+const SPELL_SAME = {
+  centre: "center", theatre: "theater", metre: "meter", metres: "meters",
+  litre: "liter", programme: "program", practise: "practice", grey: "gray",
+  defence: "defense", licence: "license", cheque: "check", kilometre: "kilometer", kilometres: "kilometers"
+};
+
 function normWords(s) {
-  return String(s).toLowerCase().replace(/[’']/g, "'").replace(/[^a-z' ]+/g, " ").split(/\s+/).filter(Boolean);
+  let t = String(s).toLowerCase().replace(/[’`]/g, "'");
+  Object.keys(CONTRACTIONS).forEach(k => { t = t.replace(new RegExp("\\b" + k + "\\b", "g"), CONTRACTIONS[k]); });
+  return t.replace(/[^a-z0-9' ]+/g, " ")
+    .split(/\s+/).filter(Boolean)
+    .map(w => w.replace(/'/g, ""))                       // don't → dont
+    .map(w => CONTRACTIONS_PLAIN[w] || w)                // dont → do not
+    .join(" ").split(/\s+/).filter(Boolean)              // «do not» распадается на два слова
+    .map(w => NUM_WORDS[w] || w)                         // 12 → twelve
+    .map(w => SPELL_SAME[w] || w);                       // centre → center
 }
+
+/* расстояние Левенштейна с ранним выходом */
+function editDist(a, b, max) {
+  if (Math.abs(a.length - b.length) > max) return max + 1;
+  const prev = new Array(b.length + 1);
+  for (let j = 0; j <= b.length; j++) prev[j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    let up = prev[0]; prev[0] = i; let best = i;
+    for (let j = 1; j <= b.length; j++) {
+      const tmp = prev[j];
+      prev[j] = Math.min(prev[j] + 1, prev[j - 1] + 1, up + (a[i - 1] === b[j - 1] ? 0 : 1));
+      up = tmp;
+      if (prev[j] < best) best = prev[j];
+    }
+    if (best > max) return max + 1;
+  }
+  return prev[b.length];
+}
+
+/* «favourite» и «favorite», «centre» и «center», мелкие огрехи распознавания — считаем за верное */
+function wordsMatch(a, b) {
+  if (a === b) return true;
+  const len = Math.max(a.length, b.length);
+  if (len >= 4 && editDist(a, b, 1) <= 1) return true;
+  if (len >= 7 && editDist(a, b, 2) <= 2) return true;
+  return false;
+}
+
 /* сравнение сказанного с эталоном через наибольшую общую подпоследовательность */
 function compareWords(target, heard) {
   const a = normWords(target), b = normWords(heard);
@@ -1035,10 +1128,10 @@ function compareWords(target, heard) {
   const dp = Array.from({ length: n + 1 }, () => new Int16Array(m + 1));
   for (let i = n - 1; i >= 0; i--)
     for (let j = m - 1; j >= 0; j--)
-      dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+      dp[i][j] = wordsMatch(a[i], b[j]) ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
   const marks = []; let i = 0, j = 0;
   while (i < n) {
-    if (j < m && a[i] === b[j]) { marks.push({ w: a[i], ok: true }); i++; j++; }
+    if (j < m && wordsMatch(a[i], b[j])) { marks.push({ w: a[i], ok: true }); i++; j++; }
     else if (j < m && dp[i + 1][j] >= dp[i][j + 1]) { marks.push({ w: a[i], ok: false }); i++; }
     else if (j < m) { j++; }
     else { marks.push({ w: a[i], ok: false }); i++; }
@@ -1260,11 +1353,10 @@ ROUTES.pron = (app) => {
 
   PRON_DRILLS.forEach((d, i) => {
     const best = S.pron[d.id] || 0;
-    const marked = !!S.pron["done-" + d.id];
-    const pillText = marked ? "отработано" : best ? best + "%" : "не начато";
+    const pillText = best ? best + "%" : "не начато";
     const acc = el(`
       <details class="accordion pop" style="animation-delay:${0.03 * i}s">
-        <summary><span>${esc(d.title)}</span><span class="pill ${best >= 70 || marked ? "done" : ""}">${pillText}</span></summary>
+        <summary><span>${esc(d.title)}</span><span class="pill ${best >= 70 ? "done" : ""}">${pillText}</span></summary>
         <div class="acc-body"></div>
       </details>`);
     const body = $(".acc-body", acc);
@@ -1308,24 +1400,6 @@ ROUTES.pron = (app) => {
     }, true);
     body.appendChild(w);
 
-    /* засчитать звук без микрофона — чтобы 100% можно было набрать и офлайн */
-    const mark = el(`
-      <div class="row" style="margin-top:12px">
-        <button class="btn ${marked ? "primary" : ""}">${marked ? "✓ Звук отработан" : "✓ Я отработал(а) этот звук"}</button>
-      </div>`);
-    $("button", mark).onclick = (e) => {
-      const now = !S.pron["done-" + d.id];
-      if (now) S.pron["done-" + d.id] = true; else delete S.pron["done-" + d.id];
-      save();
-      e.target.classList.toggle("primary", now);
-      e.target.textContent = now ? "✓ Звук отработан" : "✓ Я отработал(а) этот звук";
-      const pill = $(".pill", acc);
-      pill.textContent = now ? "отработано" : (S.pron[d.id] ? S.pron[d.id] + "%" : "не начато");
-      pill.classList.toggle("done", now || (S.pron[d.id] || 0) >= 70);
-      if (now) { sfx("success"); toast("Засчитано. Главное — реально проговорить вслух 10 раз 🙂"); }
-    };
-    body.appendChild(mark);
-    body.appendChild(el(`<div class="note" style="margin-top:6px">Отмечай, только когда действительно проговорил(а) все слова вслух — иначе процент готовности будет врать.</div>`));
 
     app.appendChild(acc);
   });
@@ -1597,12 +1671,21 @@ function vocabQuestion(v, pool) {
 }
 
 /* сессия: знакомство + проверка */
-function vocabSession(app, mode) {
-  const pool = EVERY_VOCAB;
+function vocabSession(app, mode, topicId) {
+  const topic = topicId ? topicById(topicId) : null;
+  const pool = topic ? topic.vocab.map(v => Object.assign({}, v, { topic: topic.title, topicId: topic.id })) : EVERY_VOCAB;
   const plan = todayDeck(pool);
   let queue, title, lead;
 
-  if (mode === "learn") {
+  if (mode === "topic" && topic) {
+    /* шаг 2 темы: сначала незнакомые слова, потом те, что пора повторить */
+    const fresh = pool.filter(v => !S.vocab[v.en]);
+    const due = pool.filter(v => isDue(v.en));
+    queue = shuffle(fresh).concat(shuffle(due));
+    if (!queue.length) queue = shuffle(pool).slice(0, 10);
+    title = "Слова темы «" + topic.title + "»";
+    lead = "Знакомимся со словом и сразу проверяем. Все " + pool.length + " слов темы — за один подход.";
+  } else if (mode === "learn") {
     queue = shuffle(plan.fresh).slice(0, NEW_PER_DAY);
     title = "Новые слова";
     lead = "Сначала знакомство со словом, потом сразу проверка. Отвечать нужно самому — так слово попадает в память.";
@@ -1616,8 +1699,8 @@ function vocabSession(app, mode) {
     lead = "Случайные слова из пройденных тем. На интервалы повторения не влияет — просто разминка.";
   }
 
-  app.appendChild(el(`<button class="btn small ghost" id="vBack">← К словам</button>`));
-  $("#vBack", app).onclick = () => go("vocab");
+  app.appendChild(el(`<button class="btn small ghost" id="vBack">← ${topic ? "К теме" : "К словам"}</button>`));
+  $("#vBack", app).onclick = () => topic ? go("speaking", topic.id) : go("vocab");
   app.appendChild(el(`<h1 style="margin-top:14px">${title}</h1><p class="lead">${lead}</p>`));
 
   if (!queue.length) {
@@ -1651,7 +1734,7 @@ function vocabSession(app, mode) {
     head();
     if (pos >= queue.length) return finish();
     const v = queue[pos];
-    if (mode === "learn" && !v.__seen) { intro(v); } else { test(v); }
+    if ((mode === "learn" || mode === "topic") && !v.__seen) { intro(v); } else { test(v); }
   }
 
   /* знакомство: слово, транскрипция, перевод, звук */
@@ -1692,7 +1775,7 @@ function vocabSession(app, mode) {
       if (mode !== "drill") learnWord(v.en, ok);
       if (ok) {
         sfx("correct");
-        if (mode === "learn") { logToday("words"); addXP("word"); }
+        if (mode === "learn" || mode === "topic") { logToday("words"); addXP("word"); }
       } else {
         sfx("wrong");
         if (again.indexOf(v) < 0) again.push(v);
@@ -1755,6 +1838,10 @@ function vocabSession(app, mode) {
     $(".progressbar i", wrap).style.width = "100%";
     const pct = Math.round(right / total * 100);
     body.innerHTML = "";
+    if (mode === "topic" && topic) {                       // шаг 2 темы пройден
+      const tst = S.topics[topic.id] || (S.topics[topic.id] = {});
+      tst.words = true; save();
+    }
     body.appendChild(el(`
       <div class="card result-card">
         <div class="result-emoji">${pct >= 80 ? "🎉" : pct >= 50 ? "🙂" : "💪"}</div>
@@ -1777,8 +1864,8 @@ function vocabSession(app, mode) {
       if (again.length) { queue = again.slice(); } else { queue = shuffle(studiedVocab()).slice(0, 15); }
       pos = 0; right = 0; again.length = 0; step();
     };
-    const b2 = el(`<button class="btn ghost">К словам</button>`);
-    b2.onclick = () => go("vocab");
+    const b2 = el(`<button class="btn ${mode === "topic" ? "primary" : "ghost"}">${mode === "topic" ? "Шаг 3: письменные задания →" : "К словам"}</button>`);
+    b2.onclick = () => (mode === "topic" && topic) ? go("quiz", topic.id) : go("vocab");
     row.appendChild(b1); row.appendChild(b2);
     body.appendChild(row);
     if (pct >= 80) { sfx("levelup"); confetti(window.innerWidth / 2, 200); }
@@ -2379,8 +2466,9 @@ ROUTES.quiz = (app, id) => {
     onDone: (pct, passed) => {
       const st = S.topics[t.id] || (S.topics[t.id] = {});
       st.quiz = Math.max(st.quiz || 0, pct);
-      if (passed) { st.learned = true; st.read = true; logToday("quiz"); }
+      if (passed) logToday("quiz");
       save();
+      syncTopicLearned(t);
     }
   });
 };
@@ -2737,6 +2825,253 @@ ROUTES.practice = (app, mode) => {
   }
   function startSprint() { runSet("Быстрая пятиминутка", () => mixedQuestion(), 20); }
 };
+
+/* ============================================================
+   ПРОХОЖДЕНИЕ ТЕМЫ ПО ШАГАМ
+   1. прочитать и прослушать → 2. слова → 3. письменные задания → 4. устные
+   ============================================================ */
+
+function topicSteps(t) {
+  const st = S.topics[t.id] || {};
+  const wordsKnown = t.vocab.filter(v => S.vocab[v.en]).length;
+  return [
+    { id: "read", num: 1, emoji: "📖", title: "Прочитать и прослушать", desc: "Разбираем текст по частям: слушаешь диктора, читаешь вслух, смотришь перевод", done: !!st.read, det: st.read ? "Пройдено" : t.parts.length + " частей, около 10 минут" },
+    { id: "words", num: 2, emoji: "🃏", title: "Выучить слова темы", desc: "Знакомство со словом и сразу проверка", done: !!st.words, det: `${wordsKnown} из ${t.vocab.length} слов в работе` },
+    { id: "quiz", num: 3, emoji: "✍️", title: "Письменные задания", desc: "Перевод, пропущенные слова, сборка предложений", done: (st.quiz || 0) >= 80, det: st.quiz ? `Лучший результат ${st.quiz}%` : "Нужно 80% и выше" },
+    { id: "oral", num: 4, emoji: "🗣️", title: "Устные задания", desc: "Читаешь части вслух с проверкой, потом полный ответ на время", done: !!st.oral, det: st.oral ? "Пройдено" : "Микрофон и запись" }
+  ];
+}
+
+function topicDone(t) {
+  const st = S.topics[t.id] || {};
+  return (st.quiz || 0) >= 80 && !!st.oral;
+}
+
+function syncTopicLearned(t) {
+  const st = S.topics[t.id] || (S.topics[t.id] = {});
+  const was = st.learned;
+  st.learned = topicDone(t);
+  save();
+  if (st.learned && !was) {
+    sfx("levelup");
+    confetti(window.innerWidth / 2, 200);
+    toast(`Тема «${t.title}» засчитана полностью 🎉`);
+    addXP("quiz");
+  }
+}
+
+ROUTES.study = (app, id, step) => {
+  const t = topicById(id);
+  if (!t) return go("speaking");
+  if (step === "read") return studyRead(app, t);
+  if (step === "words") return vocabSession(app, "topic", t.id);
+  if (step === "oral") return studyOral(app, t);
+  return go("speaking", t.id);
+};
+
+/* ---------- шаг 1: чтение и прослушивание ---------- */
+function studyRead(app, t) {
+  let i = 0;
+  const st = S.topics[t.id] || (S.topics[t.id] = {});
+
+  app.appendChild(el(`<button class="btn small ghost" id="sBack">← К теме</button>`));
+  $("#sBack", app).onclick = () => { stopSpeaking(); go("speaking", t.id); };
+  app.appendChild(el(`<h1 style="margin-top:14px">${t.emoji} ${esc(t.title)}</h1><p class="lead">Шаг 1: читаем и слушаем по частям</p>`));
+
+  const wrap = el(`<div class="quiz"><div class="progressbar"><i style="width:0%"></i></div><div class="quiz-body"></div></div>`);
+  app.appendChild(wrap);
+  const body = $(".quiz-body", wrap);
+
+  function draw() {
+    $(".progressbar i", wrap).style.width = Math.round(i / t.parts.length * 100) + "%";
+    if (i >= t.parts.length) return finish();
+    const p = t.parts[i];
+    body.innerHTML = "";
+    const card = el(`
+      <div class="card quiz-card">
+        <div class="row" style="justify-content:space-between;align-items:baseline">
+          <span class="pill">Часть ${i + 1} из ${t.parts.length}</span>
+          <span class="note">${esc(t.task[i] || "")}</span>
+        </div>
+        <div class="part-label" style="margin-top:12px">${esc(p.label)}</div>
+        <div class="study-text">${esc(p.en)}</div>
+        <div class="part-ru" id="ru">${esc(p.ru)}</div>
+        <div class="row" style="margin-top:14px">
+          <button class="btn primary" data-a="play">▶ Прослушать</button>
+          <button class="btn" data-a="slow">🐢 Медленно</button>
+          <button class="btn ghost" data-a="ru">🇷🇺 Перевод</button>
+        </div>
+        <div class="tip" style="margin-top:14px">🗣️ Прочитай эту часть вслух вместе с диктором — хотя бы один раз. Так текст и запоминается.</div>
+        <div class="row" style="margin-top:14px">
+          <button class="btn primary big" data-a="next">${i + 1 >= t.parts.length ? "Закончить →" : "Дальше →"}</button>
+        </div>
+      </div>`);
+    body.appendChild(card);
+    $("[data-a=play]", card).onclick = () => speak(p.en);
+    $("[data-a=slow]", card).onclick = () => speak(p.en, 0.7);
+    $("[data-a=ru]", card).onclick = () => $("#ru", card).classList.toggle("show");
+    $("[data-a=next]", card).onclick = () => { stopSpeaking(); i++; draw(); };
+    speak(p.en);
+  }
+
+  function finish() {
+    st.read = true; save();
+    logToday("gram");
+    body.innerHTML = "";
+    body.appendChild(el(`
+      <div class="card result-card">
+        <div class="result-emoji">📖</div>
+        <h2 style="margin:8px 0">Текст разобран!</h2>
+        <div class="note">Теперь выучим слова темы, а потом проверим письменно и устно.</div>
+      </div>`));
+    const row = el(`<div class="row" style="justify-content:center;margin-top:12px"></div>`);
+    const b1 = el(`<button class="btn primary big">Шаг 2: слова темы →</button>`);
+    b1.onclick = () => go("study", t.id, "words");
+    const b2 = el(`<button class="btn ghost">К шагам темы</button>`);
+    b2.onclick = () => go("speaking", t.id);
+    row.appendChild(b1); row.appendChild(b2);
+    body.appendChild(row);
+    sfx("success");
+  }
+
+  draw();
+}
+
+/* ---------- шаг 4: устные задания ---------- */
+function studyOral(app, t) {
+  const st = S.topics[t.id] || (S.topics[t.id] = {});
+  let i = 0;
+  const total = t.parts.length + 1;          // части + полный ответ
+
+  app.appendChild(el(`<button class="btn small ghost" id="oBack">← К теме</button>`));
+  $("#oBack", app).onclick = () => { stopSpeaking(); go("speaking", t.id); };
+  app.appendChild(el(`<h1 style="margin-top:14px">${t.emoji} ${esc(t.title)}</h1><p class="lead">Шаг 4: говорим вслух</p>`));
+
+  const wrap = el(`<div class="quiz"><div class="progressbar"><i style="width:0%"></i></div><div class="quiz-body"></div></div>`);
+  app.appendChild(wrap);
+  const body = $(".quiz-body", wrap);
+
+  function draw() {
+    $(".progressbar i", wrap).style.width = Math.round(i / total * 100) + "%";
+    if (i >= total) return finish();
+    if (i === t.parts.length) return fullAnswer();
+
+    const p = t.parts[i];
+    body.innerHTML = "";
+    const card = el(`
+      <div class="card quiz-card">
+        <span class="pill">Часть ${i + 1} из ${t.parts.length}</span>
+        <div class="part-label" style="margin-top:12px">${esc(p.label)}</div>
+        <div class="study-text">${esc(p.en)}</div>
+      </div>`);
+    body.appendChild(card);
+
+    const mic = micWidget(() => p.en, null);
+    $(".mic-target", mic).style.display = "none";     // текст уже показан выше
+    body.appendChild(mic);
+
+    const nav = el(`
+      <div class="row" style="margin-top:14px">
+        <button class="btn primary big">${i + 1 >= t.parts.length ? "К полному ответу →" : "Дальше →"}</button>
+        <button class="btn ghost">Пропустить</button>
+      </div>`);
+    const bs = $$("button", nav);
+    bs[0].onclick = () => { stopSpeaking(); i++; draw(); };
+    bs[1].onclick = () => { stopSpeaking(); i++; draw(); };
+    body.appendChild(nav);
+  }
+
+  /* полный ответ на время с записью */
+  function fullAnswer() {
+    body.innerHTML = "";
+    let timerId = null, rec = null, chunks = [];
+    const card = el(`
+      <div class="card quiz-card pulse-border">
+        <div class="stage">Полный ответ · как на экзамене</div>
+        <div class="timer" id="tm">2:00</div>
+        <div class="note" style="text-align:center" id="recNote"></div>
+        <div class="task-list"><b>Расскажи тему целиком по пунктам:</b><ul>${t.task.map(x => `<li>${esc(x)}</li>`).join("")}</ul></div>
+        <div class="row"><button class="btn primary big" id="doneBtn">Я закончил(а) →</button></div>
+      </div>`);
+    body.appendChild(card);
+
+    let left = 120;
+    const tm = $("#tm", card);
+    const paint = () => { tm.textContent = Math.floor(left / 60) + ":" + String(left % 60).padStart(2, "0"); tm.classList.toggle("warn", left <= 30 && left > 10); tm.classList.toggle("over", left <= 10); };
+    paint();
+    timerId = setInterval(() => {
+      left--; paint();
+      if (left <= 10 && left > 0) sfx("tick");
+      if (left <= 0) { clearInterval(timerId); sfx("end"); stop(); }
+    }, 1000);
+
+    navigator.mediaDevices.getUserMedia({ audio: true }).then(stream => {
+      rec = new MediaRecorder(stream);
+      rec.ondataavailable = (e) => chunks.push(e.data);
+      rec.onstop = () => stream.getTracks().forEach(x => x.stop());
+      rec.start();
+      $("#recNote", card).innerHTML = "🔴 Идёт запись — говори!";
+    }).catch(() => { $("#recNote", card).textContent = "Микрофон недоступен — отвечай без записи"; });
+
+    function stop() {
+      clearInterval(timerId);
+      if (rec && rec.state === "recording") rec.stop();
+      setTimeout(() => {
+        body.innerHTML = "";
+        const res = el(`
+          <div class="card">
+            <h2 style="text-align:center">Как получилось?</h2>
+            <div id="audioBox"></div>
+            <div class="row" style="justify-content:center;margin-top:14px">
+              <button class="btn" id="model">📖 Показать образец</button>
+              <button class="btn primary big" id="fin">Завершить шаг →</button>
+            </div>
+            <div id="modelBox"></div>
+          </div>`);
+        body.appendChild(res);
+        if (chunks.length) {
+          const url = URL.createObjectURL(new Blob(chunks, { type: chunks[0].type || "audio/webm" }));
+          $("#audioBox", res).appendChild(el(`<div class="note">Твоя запись — послушай, где были паузы:</div>`));
+          $("#audioBox", res).appendChild(el(`<audio controls src="${url}"></audio>`));
+        }
+        $("#model", res).onclick = () => {
+          const m = $("#modelBox", res);
+          if (m.innerHTML) { m.innerHTML = ""; return; }
+          t.parts.forEach(p => m.appendChild(el(`<div class="part"><div class="part-label">${esc(p.label)}</div><div class="part-en">${esc(p.en)}</div></div>`)));
+        };
+        $("#fin", res).onclick = () => { i++; draw(); };
+      }, 300);
+    }
+    $("#doneBtn", card).onclick = stop;
+  }
+
+  function finish() {
+    st.oral = true; save();
+    logToday("exam");
+    addXP("exam");
+    syncTopicLearned(t);
+    body.innerHTML = "";
+    const done = topicDone(t);
+    body.appendChild(el(`
+      <div class="card result-card">
+        <div class="result-emoji">${done ? "🎉" : "🗣️"}</div>
+        <h2 style="margin:8px 0">Устная часть пройдена</h2>
+        <div class="note">${done ? "Тема закрыта полностью — она засчитана в готовность." : "Осталось набрать 80% в письменных заданиях, и тема будет засчитана."}</div>
+      </div>`));
+    const row = el(`<div class="row" style="justify-content:center;margin-top:12px"></div>`);
+    if (!done) {
+      const b = el(`<button class="btn primary big">Письменные задания →</button>`);
+      b.onclick = () => go("quiz", t.id);
+      row.appendChild(b);
+    }
+    const b2 = el(`<button class="btn ${done ? "primary" : "ghost"}">К темам</button>`);
+    b2.onclick = () => go("speaking");
+    row.appendChild(b2);
+    body.appendChild(row);
+  }
+
+  draw();
+}
 
 /* ============================================================
    ПОМОЩНИК — отвечает на вопросы по материалу приложения.
@@ -3386,17 +3721,21 @@ function openSettings() {
         </div>
 
         <h3>Голос диктора</h3>
-        <select class="sel" id="voiceSel"></select>
+        <div class="note">Нажимай на голоса и слушай — выбери тот, что приятнее. Выбранный подсвечен.</div>
+        <div class="voice-list" id="voiceList"></div>
         <div class="note" style="margin-top:8px">
-          🔌 — работает <b>без интернета</b> · ☁️ — звучит лучше, но <b>нужен интернет</b> · ⭐ — мой выбор как лучшего.
-          Если интернет пропадёт, приложение само переключится на 🔌-голос.
+          🔌 — работает <b>без интернета</b> · ☁️ — нужен интернет · ⭐ — мой выбор как лучшего.
         </div>
         <div class="row" style="margin-top:10px">
-          <button class="btn primary" id="mTest">▶ Проверить голос</button>
           <button class="btn ghost" id="mStop">■ Стоп</button>
           <button class="btn" id="mRefresh">🔄 Обновить список</button>
         </div>
         <div class="note" id="mVoiceCount"></div>
+        <div class="tip" style="margin-top:10px">
+          📱 <b>На iPhone список не растёт после скачивания голосов</b> — это нормально.
+          iOS не добавляет новый пункт, а <b>заменяет звучание того же голоса</b> на улучшенное.
+          Поэтому просто пройди по списку и послушай: скачанный голос теперь звучит заметно лучше.
+        </div>
 
         <h3>Скорость речи</h3>
         <div class="row"><input type="range" id="mRate" min="0.6" max="1.2" step="0.05" value="${S.rate}"><b id="mRateV">${S.rate}×</b></div>
@@ -3442,39 +3781,50 @@ function openSettings() {
       </div>
     </div>`);
 
-  const sel = $("#voiceSel", back);
-  const fillVoices = () => {
+  const listBox = $("#voiceList", back);
+
+  const redraw = () => {
     const list = enVoices();
-    sel.innerHTML = "";
-    if (!list.length) { sel.appendChild(el(`<option>Голоса ещё загружаются…</option>`)); return; }
-    const auto = el(`<option value="">🎯 Выбрать лучший автоматически</option>`);
-    sel.appendChild(auto);
-    const off = list.filter(v => v.localService), on = list.filter(v => !v.localService);
-    const addGroup = (label, arr) => {
-      if (!arr.length) return;
-      const g = el(`<optgroup label="${label}"></optgroup>`);
-      arr.forEach(v => {
-        const o = el(`<option></option>`);
-        o.value = v.voiceURI; o.textContent = voiceLabel(v);
-        if (S.voiceURI === v.voiceURI) o.selected = true;
-        g.appendChild(o);
+    const best = list[0];
+    listBox.innerHTML = "";
+
+    if (!list.length) {
+      listBox.appendChild(el(`<div class="note">Голоса ещё загружаются… Нажми «Обновить список».</div>`));
+    } else {
+      const auto = el(`
+        <button class="voice-row ${S.voiceURI ? "" : "sel"}">
+          <div class="voice-main">
+            <div class="voice-name">🎯 Автоматически</div>
+            <div class="voice-meta">Сам выберу лучший${best ? " — сейчас это " + esc(best.name) : ""}</div>
+          </div>
+          <span class="voice-play">▶</span>
+        </button>`);
+      auto.onclick = () => { S.voiceURI = ""; save(); redraw(); speakSequence([VOICE_TEST], null, pickVoice()); };
+      listBox.appendChild(auto);
+
+      list.forEach(v => {
+        const row = el(`
+          <button class="voice-row ${S.voiceURI === v.voiceURI ? "sel" : ""}">
+            <div class="voice-main">
+              <div class="voice-name">${esc(v.name)}${best && v.voiceURI === best.voiceURI ? " ⭐" : ""}</div>
+              <div class="voice-meta">${esc(v.lang)} · ${v.localService ? "🔌 офлайн" : "☁️ нужен интернет"}</div>
+            </div>
+            <span class="voice-play">▶</span>
+          </button>`);
+        row.onclick = () => { S.voiceURI = v.voiceURI; save(); redraw(); speakSequence([VOICE_TEST], null, v); };
+        listBox.appendChild(row);
       });
-      sel.appendChild(g);
-    };
-    addGroup("Работают без интернета", off);
-    addGroup("Нужен интернет (звучат лучше)", on);
-    if (!S.voiceURI) auto.selected = true;
-  };
-  const paintCount = () => {
+    }
+
     const c = $("#mVoiceCount", back);
-    if (c) c.textContent = `Английских голосов найдено: ${enVoices().length}`;
+    if (c) {
+      const all = (window.speechSynthesis ? speechSynthesis.getVoices() : []).length;
+      c.textContent = `Английских голосов: ${list.length} · всего в системе: ${all}`;
+    }
   };
-  const redraw = () => { fillVoices(); paintCount(); };
   redraw();
   onVoicesChanged = redraw;
 
-  sel.onchange = () => { S.voiceURI = sel.value; save(); speak("This is my new voice. Do you like it?"); };
-  $("#mTest", back).onclick = () => speak(VOICE_TEST);
   $("#mStop", back).onclick = () => stopSpeaking();
   $("#mRefresh", back).onclick = (e) => {
     e.target.disabled = true;
@@ -3600,7 +3950,7 @@ ROUTES.install = (app) => {
     const files = ["./", "./index.html", "./styles.css", "./app.js", "./data-topics.js", "./data-topics-extra.js",
       "./data-improvise.js", "./data-faq.js", "./data-pron.js", "./data-grammar.js", "./data-generated.js", "./data-writing.js",
       "./manifest.webmanifest", "./icons/icon-192.png", "./icons/icon-512.png", "./icons/apple-touch-icon.png"];
-    const cache = await caches.open("eng-exam-trainer-v5");
+    const cache = await caches.open("eng-exam-trainer-v6");
     let ok = 0; const bad = [];
     for (const f of files) {
       try {
