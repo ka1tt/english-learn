@@ -271,6 +271,32 @@ if (window.speechSynthesis) {
   const poll = setInterval(() => { loadVoices(); if (voices.length || ++tries > 24) clearInterval(poll); }, 250);
 }
 
+/* iPhone «просыпается» только после первого звука по нажатию пользователя:
+   до этого момента список голосов неполный, а озвучка молчит. */
+let speechPrimed = false;
+function primeSpeech() {
+  if (speechPrimed || !window.speechSynthesis) return;
+  speechPrimed = true;
+  try {
+    const u = new SpeechSynthesisUtterance(" ");
+    u.volume = 0;
+    speechSynthesis.speak(u);
+  } catch (e) {}
+  [200, 700, 1500, 3000].forEach(ms => setTimeout(loadVoices, ms));
+}
+document.addEventListener("pointerdown", primeSpeech, true);
+document.addEventListener("touchstart", primeSpeech, true);
+
+/* принудительно перечитать список — для кнопки «Обновить голоса» */
+function refreshVoices(cb) {
+  primeSpeech();
+  let n = 0;
+  const t = setInterval(() => {
+    loadVoices();
+    if (++n >= 6) { clearInterval(t); if (cb) cb(); }
+  }, 350);
+}
+
 /* Оценка «приятности» голоса. Чем больше баллов — тем живее звучит. */
 const VOICE_BONUS = [
   [/natural|neural/i, 100],                                     // Microsoft Natural — почти человек
@@ -1031,6 +1057,7 @@ function micWidget(getTarget, onScore) {
         <button class="btn" data-a="tape">🎙 Записать и сравнить</button>
         <button class="btn ghost" data-a="next">🎲 Другая фраза</button>
       </div>
+      <div class="note" style="margin-top:8px">🎤 Нажми «Сказать и проверить», спокойно прочитай фразу вслух и нажми «Готово». Микрофон слушает, пока ты сам не остановишь, — торопиться не нужно.</div>
       <div class="heard"></div>
       <div class="tape"></div>
     </div>`);
@@ -1082,43 +1109,131 @@ function micWidget(getTarget, onScore) {
     return box;
   }
 
-  recBtn.onclick = () => {
+  /* --- распознавание речи ---
+     Раньше браузер сам обрывал запись через секунду тишины (особенно на iPhone —
+     ошибка "aborted"). Теперь слушаем, пока ты сам не нажмёшь «Готово»:
+     сессия перезапускается автоматически, а услышанное накапливается. */
+  let listening = false, rec = null, heard = "", aborts = 0, idleTimer = null;
+
+  const setRecBtn = (on) => {
+    recBtn.classList.toggle("rec", on);
+    recBtn.textContent = on ? "⏹ Готово — проверить" : "🎤 Сказать и проверить";
+  };
+
+  const micHelp = (err) => `
+    <div class="warn" style="margin-top:12px">
+      <b>Микрофон не сработал</b> (${esc(err)}). Что проверить:
+      <ol class="steps" style="margin-top:8px">
+        <li><b>iPhone:</b> Настройки → Основные → Клавиатура → включи <b>«Диктовку»</b>. Без неё распознавание речи в браузере не работает вообще.</li>
+        <li>Настройки → Safari → Микрофон → <b>Разрешить</b>. Если открываешь с домашнего экрана — разрешение спрашивается отдельно, разреши при первом запуске.</li>
+        <li>Распознаванию нужен <b>интернет</b> — речь уходит на сервер. В офлайне пользуйся кнопкой «Записать и сравнить».</li>
+        <li>Закрой другие вкладки, где мог остаться включённый микрофон.</li>
+      </ol>
+    </div>`;
+
+  const liveBox = () => {
+    let lb = $(".live", out);
+    if (!lb) { out.innerHTML = `<div class="live"></div>`; lb = $(".live", out); }
+    return lb;
+  };
+
+  function resetIdle() {
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => { if (listening) stopListening(); }, 9000);   // 9 секунд тишины — заканчиваем сами
+  }
+
+  function newSession() {
+    rec = new SR();
+    rec.lang = "en-GB";
+    rec.interimResults = true;      // на iPhone только так видно, что он вообще слышит
+    rec.continuous = true;
+    rec.maxAlternatives = 3;
+
+    rec.onresult = (e) => {
+      aborts = 0;
+      let interim = "";
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const r = e.results[i];
+        if (r.isFinal) heard += " " + r[0].transcript;
+        else interim += " " + r[0].transcript;
+      }
+      liveBox().innerHTML = `<span class="live-dot"></span> <b>Слышу:</b> ${esc((heard + " " + interim).trim()) || "…"}`;
+      resetIdle();
+    };
+
+    rec.onerror = (e) => {
+      if (e.error === "not-allowed" || e.error === "service-not-allowed") {
+        listening = false; setRecBtn(false); clearTimeout(idleTimer);
+        out.innerHTML = micHelp(e.error);
+        sfx("wrong");
+        return;
+      }
+      aborts++;                       // aborted / no-speech / network — просто перезапустим
+    };
+
+    rec.onend = () => {
+      if (!listening) return;
+      if (aborts > 8 && !heard.trim()) {
+        listening = false; setRecBtn(false); clearTimeout(idleTimer);
+        out.innerHTML = micHelp("aborted");
+        return;
+      }
+      rec = null;
+      setTimeout(() => { if (listening) newSession(); }, 200);
+    };
+
+    try { rec.start(); }
+    catch (err) { rec = null; setTimeout(() => { if (listening) newSession(); }, 350); }
+  }
+
+  function startListening() {
     if (!navigator.onLine) {
       out.innerHTML = `<div class="warn">Проверка произношения отправляет речь на распознавание, поэтому без интернета не работает. Нажми <b>«Записать и сравнить»</b> — это офлайн-способ.</div>`;
       sfx("wrong");
       return;
     }
-    const rec = new SR();
-    rec.lang = "en-GB"; rec.interimResults = false; rec.maxAlternatives = 3;
-    recBtn.classList.add("rec"); recBtn.textContent = "● Говори…";
-    out.innerHTML = `<span class="note">Слушаю…</span>`;
-    let done = false;
-    rec.onresult = (e) => {
-      done = true;
-      const alts = Array.from(e.results[0]).map(a => a.transcript);
-      let best = { score: -1 };
-      alts.forEach(a => { const r = compareWords(getTarget(), a); if (r.score > best.score) best = Object.assign(r, { text: a }); });
-      const cls = best.score >= 80 ? "good" : best.score >= 55 ? "mid" : "bad";
+    stopSpeaking();                  // если играет озвучка, iPhone обрывает запись
+    heard = ""; aborts = 0; listening = true;
+    setRecBtn(true);
+    sfx("start");
+    out.innerHTML = `<div class="live"><span class="live-dot"></span> <b>Слушаю…</b> прочитай фразу вслух и нажми «Готово»</div>`;
+    resetIdle();
+    setTimeout(newSession, 150);     // небольшая пауза после остановки звука
+  }
+
+  function stopListening() {
+    if (!listening) return;
+    listening = false;
+    clearTimeout(idleTimer);
+    setRecBtn(false);
+    if (rec) { try { rec.stop(); } catch (e) {} rec = null; }
+    setTimeout(showResult, 350);     // финальные слова могут прийти с задержкой
+  }
+
+  function showResult() {
+    const said = heard.replace(/\s+/g, " ").trim();
+    if (!said) {
       out.innerHTML = `
-        <div class="row" style="align-items:baseline;gap:14px">
-          <div class="score ${cls}">${best.score}%</div>
-          <div class="note">${best.score >= 80 ? "Отлично! Так и говори на экзамене." : best.score >= 55 ? "Неплохо. Проговори ещё раз медленнее." : "Пока далеко. Послушай образец и повтори по словам."}</div>
-        </div>
-        <div style="margin-top:8px">${best.marks.map(m => `<span class="${m.ok ? "w-ok" : "w-bad"}">${esc(m.w)}</span>`).join(" ")}</div>
-        <div class="note" style="margin-top:8px">Компьютер услышал: «${esc(best.text || "")}»</div>`;
-      if (best.score >= 80) { sfx("success"); const b = recBtn.getBoundingClientRect(); confetti(b.left + b.width / 2, b.top); }
-      else sfx(best.score >= 55 ? "correct" : "wrong");
-      if (onScore) onScore(best.score);
-    };
-    rec.onerror = (e) => {
-      out.innerHTML = `<div class="warn">Микрофон не сработал (${esc(e.error)}). Разреши доступ к микрофону, а если открываешь файл напрямую — запусти <b>start-server.bat</b> из папки приложения.</div>`;
-    };
-    rec.onend = () => {
-      recBtn.classList.remove("rec"); recBtn.textContent = "🎤 Сказать и проверить";
-      if (!done && !out.textContent.includes("Микрофон")) out.innerHTML = `<span class="note">Ничего не услышал. Говори громче и ближе к микрофону.</span>`;
-    };
-    try { rec.start(); } catch (err) { recBtn.classList.remove("rec"); recBtn.textContent = "🎤 Сказать и проверить"; }
-  };
+        <div class="warn">Ничего не расслышал. Говори громче, ближе к микрофону и не слишком быстро.
+        Если так и не слышит — проверь подсказки ниже.</div>` + micHelp("no-speech");
+      sfx("wrong");
+      return;
+    }
+    const best = compareWords(getTarget(), said);
+    const cls = best.score >= 80 ? "good" : best.score >= 55 ? "mid" : "bad";
+    out.innerHTML = `
+      <div class="row" style="align-items:baseline;gap:14px">
+        <div class="score ${cls}">${best.score}%</div>
+        <div class="note">${best.score >= 80 ? "Отлично! Так и говори на экзамене." : best.score >= 55 ? "Неплохо. Проговори ещё раз медленнее." : "Пока далеко. Послушай образец и повтори по словам."}</div>
+      </div>
+      <div style="margin-top:8px">${best.marks.map(m => `<span class="${m.ok ? "w-ok" : "w-bad"}">${esc(m.w)}</span>`).join(" ")}</div>
+      <div class="note" style="margin-top:8px">Компьютер услышал: «${esc(said)}»</div>`;
+    if (best.score >= 80) { sfx("success"); const b = recBtn.getBoundingClientRect(); confetti(b.left + b.width / 2, b.top); }
+    else sfx(best.score >= 55 ? "correct" : "wrong");
+    if (onScore) onScore(best.score);
+  }
+
+  recBtn.onclick = () => { if (listening) stopListening(); else startListening(); };
   return box;
 }
 
@@ -3279,7 +3394,9 @@ function openSettings() {
         <div class="row" style="margin-top:10px">
           <button class="btn primary" id="mTest">▶ Проверить голос</button>
           <button class="btn ghost" id="mStop">■ Стоп</button>
+          <button class="btn" id="mRefresh">🔄 Обновить список</button>
         </div>
+        <div class="note" id="mVoiceCount"></div>
 
         <h3>Скорость речи</h3>
         <div class="row"><input type="range" id="mRate" min="0.6" max="1.2" step="0.05" value="${S.rate}"><b id="mRateV">${S.rate}×</b></div>
@@ -3314,7 +3431,10 @@ function openSettings() {
         <details class="accordion" style="margin-top:8px">
           <summary><span>🎧 Как сделать голос ещё приятнее</span></summary>
           <div class="acc-body">
-            <p class="note"><b>iPhone / iPad.</b> Настройки → Универсальный доступ → Устный контент → Голоса → English → выбери <b>Siri</b> или голос с пометкой «Улучшенное качество» и скачай его. Он весит ~100 МБ, зато потом звучит почти как человек и <b>работает без интернета</b>.</p>
+            <p class="note"><b>iPhone / iPad — важные детали.</b><br>
+              1. Настройки → Универсальный доступ → Устный контент → <b>Голоса</b> → English → выбери голос (Daniel, Karen, Serena, Arthur…) и скачай вариант <b>«Улучшенное качество» / Enhanced или Premium</b>.<br>
+              2. ⚠️ Голоса <b>Siri</b> в браузер не попадают — Apple их не отдаёт веб-страницам. Качай именно обычный голос в улучшенном качестве, иначе список не изменится.<br>
+              3. После скачивания <b>полностью закрой приложение</b> (смахни из списка запущенных) и открой заново, потом нажми «🔄 Обновить список». Без перезапуска iOS отдаёт старый набор.</p>
             <p class="note"><b>Windows.</b> Параметры → Время и язык → Речь → Управление голосами → Добавить голоса → English (United Kingdom). Это офлайн-голоса. Самые живые голоса — <b>Microsoft Natural</b> — доступны в браузере Microsoft Edge, но им нужен интернет.</p>
             <p class="note"><b>Android.</b> Настройки → Спец. возможности → Синтез речи → Google → Установить голосовые данные → English (United Kingdom). После скачивания работает офлайн.</p>
           </div>
@@ -3345,12 +3465,29 @@ function openSettings() {
     addGroup("Нужен интернет (звучат лучше)", on);
     if (!S.voiceURI) auto.selected = true;
   };
-  fillVoices();
-  onVoicesChanged = fillVoices;
+  const paintCount = () => {
+    const c = $("#mVoiceCount", back);
+    if (c) c.textContent = `Английских голосов найдено: ${enVoices().length}`;
+  };
+  const redraw = () => { fillVoices(); paintCount(); };
+  redraw();
+  onVoicesChanged = redraw;
 
   sel.onchange = () => { S.voiceURI = sel.value; save(); speak("This is my new voice. Do you like it?"); };
   $("#mTest", back).onclick = () => speak(VOICE_TEST);
   $("#mStop", back).onclick = () => stopSpeaking();
+  $("#mRefresh", back).onclick = (e) => {
+    e.target.disabled = true;
+    e.target.textContent = "🔄 Ищу…";
+    const wasCount = enVoices().length;
+    refreshVoices(() => {
+      redraw();
+      e.target.disabled = false;
+      e.target.textContent = "🔄 Обновить список";
+      const now = enVoices().length;
+      toast(now > wasCount ? `Нашлось новых голосов: ${now - wasCount}` : `Голосов по-прежнему ${now}. Если только что скачал новый — закрой приложение полностью и открой заново.`);
+    });
+  };
 
   const rate = $("#mRate", back);
   rate.oninput = () => { S.rate = parseFloat(rate.value); $("#mRateV", back).textContent = S.rate + "×"; save(); };
@@ -3463,7 +3600,7 @@ ROUTES.install = (app) => {
     const files = ["./", "./index.html", "./styles.css", "./app.js", "./data-topics.js", "./data-topics-extra.js",
       "./data-improvise.js", "./data-faq.js", "./data-pron.js", "./data-grammar.js", "./data-generated.js", "./data-writing.js",
       "./manifest.webmanifest", "./icons/icon-192.png", "./icons/icon-512.png", "./icons/apple-touch-icon.png"];
-    const cache = await caches.open("eng-exam-trainer-v4");
+    const cache = await caches.open("eng-exam-trainer-v5");
     let ok = 0; const bad = [];
     for (const f of files) {
       try {
@@ -3637,7 +3774,28 @@ ROUTES.install = (app) => {
   /* офлайн-режим: складываем всё приложение в кеш браузера */
   if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {
     navigator.serviceWorker.register("sw.js")
-      .then(() => { if (!navigator.serviceWorker.controller) console.log("Офлайн-режим включится после обновления страницы"); })
+      .then(reg => {
+        /* если вышла новая версия — предлагаем обновиться, иначе телефон
+           так и будет открывать старую копию из офлайн-кеша */
+        const offerReload = () => {
+          const bar = el(`
+            <div class="update-bar">
+              <span>Есть обновление приложения</span>
+              <button class="btn small primary">Обновить</button>
+            </div>`);
+          $("button", bar).onclick = () => location.reload();
+          document.body.appendChild(bar);
+          requestAnimationFrame(() => bar.classList.add("show"));
+        };
+        if (reg.waiting && navigator.serviceWorker.controller) offerReload();
+        reg.addEventListener("updatefound", () => {
+          const sw = reg.installing;
+          if (!sw) return;
+          sw.addEventListener("statechange", () => {
+            if (sw.state === "installed" && navigator.serviceWorker.controller) offerReload();
+          });
+        });
+      })
       .catch(() => console.log("Офлайн-режим недоступен на этом адресе"));
   }
 
