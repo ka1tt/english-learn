@@ -2,7 +2,7 @@
    Важно: кешируем каждый файл по отдельности. Если один файл почему-то
    не скачался, остальные всё равно останутся в кеше и приложение откроется. */
 
-const CACHE = "eng-exam-trainer-v6";
+const CACHE = "eng-exam-trainer-v7";
 
 const ASSETS = [
   "./",
@@ -11,6 +11,7 @@ const ASSETS = [
   "./app.js",
   "./data-topics.js",
   "./data-topics-extra.js",
+  "./data-short.js",
   "./data-improvise.js",
   "./data-faq.js",
   "./data-pron.js",

@@ -15,6 +15,7 @@ OUT = os.path.join(ROOT, "english-trainer-offline.html")
 JS_FILES = [
     "data-topics.js",
     "data-topics-extra.js",
+    "data-short.js",
     "data-improvise.js",
     "data-faq.js",
     "data-pron.js",
